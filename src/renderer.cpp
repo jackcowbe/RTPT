@@ -110,6 +110,8 @@ void Renderer::DrawFrame(){
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
+  vkBeginCommandBuffer(m_CommandBuffer, &beginInfo);
+
   VkImage image = m_vulkan_context->GetSwapchainImages()[imageIndex];
 
   VkImageSubresourceRange range{};
@@ -117,7 +119,87 @@ void Renderer::DrawFrame(){
   range.baseMipLevel = 0;
   range.levelCount = 1;
   range.baseArrayLayer = 0;
-  range.layerCount = 1; 
+  range.layerCount = 1;
+
+  VkImageMemoryBarrier2 toClearBarrier{};
+  toClearBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+  toClearBarrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+  toClearBarrier.srcAccessMask = VK_ACCESS_2_NONE;
+  toClearBarrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+  toClearBarrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+  toClearBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  toClearBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  toClearBarrier.image = image;
+  toClearBarrier.subresourceRange = range;
+
+  VkDependencyInfo depToClear{};
+  depToClear.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+  depToClear.imageMemoryBarrierCount = 1;
+  depToClear.pImageMemoryBarriers = &toClearBarrier;
+
+  vkCmdPipelineBarrier2(m_CommandBuffer, &depToClear);
+
+  VkClearColorValue clearColor = {{0.1f, 0.2f, 0.45f, 1.0f}};
+  vkCmdClearColorImage(m_CommandBuffer, image, 
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearColor, 1, &range);
+
+  VkImageMemoryBarrier2 toPresentBarrier{};
+  toPresentBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+  toPresentBarrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+  toPresentBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+  toPresentBarrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+  toPresentBarrier.dstAccessMask = VK_ACCESS_2_NONE;
+  toPresentBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  toPresentBarrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  toPresentBarrier.image = image;
+  toPresentBarrier.subresourceRange = range;
+
+  VkDependencyInfo depToPresent{};
+  depToPresent.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+  depToPresent.imageMemoryBarrierCount = 1;
+  depToPresent.pImageMemoryBarriers = &toPresentBarrier;
+
+  vkCmdPipelineBarrier2(m_CommandBuffer, &depToPresent);
+
+  vkEndCommandBuffer(m_CommandBuffer);
+
+  VkSemaphoreSubmitInfo waitInfo{};
+  waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+  waitInfo.semaphore = m_SwapchainSemaphore;
+  waitInfo.stageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+
+  VkSemaphoreSubmitInfo signalInfo{};
+  signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+  signalInfo.semaphore = m_RenderSemaphore;
+  signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+  VkCommandBufferSubmitInfo cmdInfo{};
+  cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+  cmdInfo.commandBuffer = m_CommandBuffer;
+
+  VkSubmitInfo2 submitInfo{};
+  submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+  submitInfo.waitSemaphoreInfoCount = 1;
+  submitInfo.pWaitSemaphoreInfos = &waitInfo;
+  submitInfo.commandBufferInfoCount = 1;
+  submitInfo.pCommandBufferInfos = &cmdInfo;
+  submitInfo.signalSemaphoreInfoCount = 1;
+  submitInfo.pSignalSemaphoreInfos = &signalInfo;
+
+   vkQueueSubmit2(m_vulkan_context->GetGraphicsQueue(), 1, &submitInfo,
+                 m_RenderFence);
+
+  VkPresentInfoKHR presentInfo{};
+  presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+  presentInfo.waitSemaphoreCount = 1;
+  presentInfo.pWaitSemaphores = &m_RenderSemaphore;
+  presentInfo.swapchainCount = 1;
+  presentInfo.pSwapchains = &swapchain;
+  presentInfo.pImageIndices = &imageIndex;
+
+  vkQueuePresentKHR(m_vulkan_context->GetPresentQueue(), &presentInfo);
+
+
   
 }
 
