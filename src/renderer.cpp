@@ -2,19 +2,30 @@
 #include <stdexcept>
 #include <string>
 #include <cstdint>
+#include <cstddef>
 
-Renderer::Renderer(VulkanContext *vulkan_context)
+Renderer::Renderer(VulkanContext* vulkan_context)
     : m_vulkan_context(vulkan_context) {
   if (!m_vulkan_context) {
     throw std::invalid_argument("VulkanContext pointer is null");
   }
 
   VkDevice device = m_vulkan_context->GetDevice();
+  const auto imageCount = m_vulkan_context->GetSwapchainImages().size();
+
+  const auto& images = m_vulkan_context->GetSwapchainImages();
+  for(std::size_t i = 0; i<imageCount; i++)
+  {
+    SwapchainImageData data{};
+    data.image = images[i];
+    m_SwapchainImages.push_back(data);
+  }
 
   auto cleanup = [&]() {
-    if (m_RenderSemaphore != VK_NULL_HANDLE) {
-      vkDestroySemaphore(device, m_RenderSemaphore, nullptr);
-      m_RenderSemaphore = VK_NULL_HANDLE;
+    for (const auto& data : m_SwapchainImages) {
+      if (data.m_RenderSemaphore != VK_NULL_HANDLE) {
+        vkDestroySemaphore(device, data.m_RenderSemaphore, nullptr);
+      }
     }
     if (m_SwapchainSemaphore != VK_NULL_HANDLE) {
       vkDestroySemaphore(device, m_SwapchainSemaphore, nullptr);
@@ -77,31 +88,40 @@ Renderer::Renderer(VulkanContext *vulkan_context)
                              std::to_string(result));
   }
 
-  result =
-      vkCreateSemaphore(device, &semaphoreInfo, nullptr, &m_RenderSemaphore);
-  if (result != VK_SUCCESS) {
-    cleanup();
-    throw std::runtime_error("Failed to create render semaphore: " +
-                             std::to_string(result));
+  for (auto& data : m_SwapchainImages) {
+    VkSemaphore renderSemaphore = VK_NULL_HANDLE;
+    result = vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderSemaphore);
+    if (result != VK_SUCCESS) {
+      cleanup();
+      throw std::runtime_error("Failed to create render semaphore: " +
+                               std::to_string(result));
+    }
+    data.m_RenderSemaphore = renderSemaphore;
   }
+
+   
 }
 
 void Renderer::DrawFrame(){
   VkDevice device = m_vulkan_context->GetDevice();
   VkSwapchainKHR swapchain = m_vulkan_context->GetSwapchain();
 
+
+
   vkWaitForFences(device, 1, &m_RenderFence, VK_TRUE, UINT64_MAX);
 
-  uint32_t imageIndex = 0;
-  VkResult acquireResult = vkAcquireNextImageKHR(
-    device, swapchain, UINT64_MAX, m_SwapchainSemaphore, VK_NULL_HANDLE, &imageIndex);
-  
+  std::uint32_t imageIndex = 0;
+  VkResult acquireResult = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, m_SwapchainSemaphore,
+    VK_NULL_HANDLE, &imageIndex);    
   if(acquireResult == VK_ERROR_OUT_OF_DATE_KHR){
     return;
   }
   if(acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR){
     throw std::runtime_error("Failed to acquire swapchain image");
   }
+
+  auto& imageData = m_SwapchainImages[imageIndex];
+  VkImage image = imageData.image;
   
   vkResetFences(device, 1, &m_RenderFence);
   vkResetCommandBuffer(m_CommandBuffer, 0);
@@ -112,7 +132,6 @@ void Renderer::DrawFrame(){
 
   vkBeginCommandBuffer(m_CommandBuffer, &beginInfo);
 
-  VkImage image = m_vulkan_context->GetSwapchainImages()[imageIndex];
 
   VkImageSubresourceRange range{};
   range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -123,7 +142,8 @@ void Renderer::DrawFrame(){
 
   VkImageMemoryBarrier2 toClearBarrier{};
   toClearBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-  toClearBarrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+  // Chain the acquire wait at CLEAR_BIT to the layout transition before clear.
+  toClearBarrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
   toClearBarrier.srcAccessMask = VK_ACCESS_2_NONE;
   toClearBarrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
   toClearBarrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -170,7 +190,7 @@ void Renderer::DrawFrame(){
 
   VkSemaphoreSubmitInfo signalInfo{};
   signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-  signalInfo.semaphore = m_RenderSemaphore;
+  signalInfo.semaphore = imageData.m_RenderSemaphore;
   signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 
   VkCommandBufferSubmitInfo cmdInfo{};
@@ -192,7 +212,7 @@ void Renderer::DrawFrame(){
   VkPresentInfoKHR presentInfo{};
   presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
   presentInfo.waitSemaphoreCount = 1;
-  presentInfo.pWaitSemaphores = &m_RenderSemaphore;
+  presentInfo.pWaitSemaphores = &imageData.m_RenderSemaphore;
   presentInfo.swapchainCount = 1;
   presentInfo.pSwapchains = &swapchain;
   presentInfo.pImageIndices = &imageIndex;
@@ -209,8 +229,10 @@ Renderer::~Renderer() {
   VkDevice device = m_vulkan_context->GetDevice();
   vkDeviceWaitIdle(device);
 
-  if (m_RenderSemaphore != VK_NULL_HANDLE) {
-    vkDestroySemaphore(device, m_RenderSemaphore, nullptr);
+  for (const auto& data : m_SwapchainImages) {
+    if (data.m_RenderSemaphore != VK_NULL_HANDLE) {
+      vkDestroySemaphore(device, data.m_RenderSemaphore, nullptr);
+    }
   }
   if (m_SwapchainSemaphore != VK_NULL_HANDLE) {
     vkDestroySemaphore(device, m_SwapchainSemaphore, nullptr);
